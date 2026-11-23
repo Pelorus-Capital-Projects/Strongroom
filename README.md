@@ -3,7 +3,7 @@
 A private vault for passwords and personal details, in a single web page (`index.html`).
 
 - Everything is encrypted (AES-256) on your own device and stored only in that browser. Nothing is ever sent anywhere: the page can't connect to the internet.
-- A master password opens the vault. A 4 or 6-digit PIN opens each heading and protects Settings.
+- A username and master password (at least 14 characters) open the vault. A 4 or 6-digit PIN opens each heading and protects Settings.
 - Entries can hold photos, PDFs and Word documents, also encrypted.
 - Import from Apple Passwords or Google Password Manager.
 

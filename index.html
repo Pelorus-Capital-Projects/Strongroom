@@ -250,6 +250,8 @@ body.is-dragging *{cursor:grabbing!important}
 .erow .lbl{height:36px;font-size:13.5px;width:100%;max-width:340px}
 .erow .val{grid-area:val;min-width:0}
 .erow-acts{grid-area:acts}
+.hint.caution{color:#d9a54a}
+:root[data-look=light] .hint.caution{color:#9a6b12}
 .f-val.empty{color:var(--fog);font-style:italic;font-size:13.5px}
 .erow-acts{display:flex}
 .rows-empty{color:var(--dim);font-size:13.5px;padding:8px 0}
@@ -652,7 +654,7 @@ function fmtDate(ts){
 }
 function greeting(){const h=new Date().getHours();return h<5?'Good evening':h<12?'Good morning':h<18?'Good afternoon':'Good evening';}
 function isWeakPin(p){ if(/^(\d)\1+$/.test(p)) return true; return '01234567890'.includes(p)||'09876543210'.includes(p); }
-const PW_HINT='At least 14 characters, or 4 or more words. A few unrelated words works well.';
+const PW_HINT='At least 14 characters. Anything you’ll remember: letters, numbers, spaces and symbols all count.';
 const COMMON=['password','passw0rd','p@ssw0rd','p@ssword','qwerty','qwertyuiop','asdfgh','asdfghjkl','zxcvbn','letmein','welcome','iloveyou','admin',
   'monkey','dragon','football','baseball','soccer','sunshine','princess','master','superman','batman','trustno1','starwars','whatever','shadow','login',
   'secret','changeme','hello','freedom','summer','winter','spring','autumn','strongroom','abc123','default','computer','internet'];
@@ -668,19 +670,30 @@ function stripRuns(s){
 }
 /* Returns a reason the master password is too weak, or '' if it's acceptable.
    personal: words from the person's own name and email, the first things anyone would try. */
-function pwIssue(pw,personal){
-  const words=pw.trim().split(/[\s\-_.,]+/).filter(w=>/[a-z]{3,}/i.test(w));
-  if(pw.length<14&&words.length<4) return 'Use at least 14 characters, or 4 or more words.';
+function pwIssue(pw){ return pw.length<14?'Use at least 14 characters.':''; }
+/* Advice only, never a block: the master password can be anything 14 characters or longer,
+   but these are the patterns someone would try first. */
+function pwAdvice(pw,personal){
   const squash=pw.toLowerCase().replace(/[^a-z0-9]/g,'');
-  if((personal||[]).some(p=>p.length>=3&&squash.includes(p))) return 'Leave out your own name and email. They’re the first things someone would try.';
+  if((personal||[]).some(p=>p.length>=3&&squash.includes(p))) return 'Easy to guess: it contains your name or username. You can still use it.';
   const letterRuns=pw.split(/[^a-z]+/i).filter(w=>w.length>=2), stem=pw.replace(/^[^a-z]+|[^a-z]+$/gi,'');
   if((/^[a-z]+$/i.test(stem)&&stem!==pw)||(/\d/.test(pw)&&letterRuns.length<=2&&letterRuns.join('').length<16))
-    return 'A name or word with numbers or symbols added is easy to guess. Use 4 or more unrelated words instead.';
-  if(/^[a-z]+$/i.test(pw)&&pw.length<20) return 'Use 4 or more words with spaces between them, or mix in numbers and symbols.';
+    return 'Easy to guess: a word or name with numbers or symbols added. You can still use it.';
+  if(/^[a-z]+$/i.test(pw)&&pw.length<20) return 'Easy to guess: one run of letters. You can still use it, but a few words with spaces are safer.';
   let core=pw.toLowerCase();
   COMMON_LONGEST_FIRST.forEach(w=>{ core=core.split(w).join(''); });
   core=stripRuns(core.replace(/(19|20)\d\d/g,'').replace(/(.)\1+/g,'$1')).replace(/[^a-z0-9]+/g,'');
-  if(core.length<6||new Set(core).size<4) return 'Too easy to guess. Avoid common words, years, repeats and runs like 1234 or abcd.';
+  if(core.length<6||new Set(core).size<4) return 'Easy to guess: common words, years or patterns like 1234. You can still use it.';
+  return '';
+}
+/* The username is part of the sign-in secret: the vault's key is made from username + password,
+   so both must be right. Not case-sensitive. */
+const normUser=u=>String(u||'').trim().toLowerCase();
+const signinSecret=(u,pw)=>normUser(u)+'\u0001'+pw;
+function userIssue(u){
+  const v=normUser(u);
+  if(!v) return 'Choose a username.';
+  if(!/^[a-z0-9._@-]{3,40}$/.test(v)) return 'Use 3 to 40 letters or numbers, with no spaces. You can also use . _ - and @.';
   return '';
 }
 /* The person's own name and email words, checked against new master passwords. */
@@ -721,7 +734,7 @@ const store={
   del(k){try{localStorage.removeItem(k);}catch(e){}}
 };
 /* Ask the browser to keep Strongroom's storage rather than clear it to free space (granted quietly by most browsers). */
-let storageAsked=false, setupPw=null;
+let storageAsked=false, setupPw=null, pendingPw=null;
 function keepStorage(){
   if(storageAsked) return; storageAsked=true;
   try{ const st=navigator.storage; if(st&&st.persist&&st.persisted) st.persisted().then(p=>p||st.persist()).catch(()=>{}); }catch(e){}
@@ -767,6 +780,7 @@ async function sealVault(key,meta,text){
   const main=await encStr(key,text);
   const b={app:'Strongroom',v:3,kdf:'PBKDF2-SHA256',iter:meta.iter,salt:meta.salt,wrap:meta.wrap,iv:main.iv,ct:main.ct};
   if(meta.rk) b.rk=meta.rk;
+  if(meta.un) b.un=1;
   return b;
 }
 async function newDataKey(kek,saltB64,iter){
@@ -774,20 +788,20 @@ async function newDataKey(kek,saltB64,iter){
   return {key:await importDek(raw),dekRaw:raw,meta:{iter,salt:saltB64,wrap:await encBytes(kek,raw),rk:null}};
 }
 /* Opens a saved vault or backup. Errors: format (unreadable file), password (wrong password), damaged (right password, broken data). */
-async function openBlob(blob,pw){
+async function openBlob(blob,pw,user){
   if(!blob||typeof blob!=='object'||typeof blob.salt!=='string'||typeof blob.iv!=='string'||typeof blob.ct!=='string') throw failure('format');
   let salt; try{ salt=fromB64(blob.salt); fromB64(blob.iv); fromB64(blob.ct); }catch(e){ throw failure('format'); }
   const rev=typeof blob.rev==='string'?blob.rev:null;
   if(blob.wrap){
     if(typeof blob.wrap.iv!=='string'||typeof blob.wrap.ct!=='string') throw failure('format');
-    const iter=clampIter(blob.iter), kek=await deriveKey(pw,salt,iter);
+    const iter=clampIter(blob.iter), kek=await deriveKey(blob.un?signinSecret(user,pw):pw,salt,iter);
     let raw; try{ raw=await decBytes(kek,blob.wrap); }catch(e){ throw failure('password'); }
     if(raw.length!==32) throw failure('damaged');
     const key=await importDek(raw);
     let data; try{ data=JSON.parse(await decStr(key,blob)); }catch(e){ throw failure('damaged'); }
     if(!data||typeof data!=='object'||typeof data.pinHash!=='string'||typeof data.pinSalt!=='string') throw failure('damaged');
     let vault; try{ vault=normalizeVault(data); }catch(e){ throw failure('damaged'); }
-    return {key,dekRaw:raw,meta:{iter,salt:blob.salt,wrap:{iv:blob.wrap.iv,ct:blob.wrap.ct},rk:validRk(blob.rk)},vault,legacy:false,rev};
+    return {key,dekRaw:raw,meta:{iter,salt:blob.salt,wrap:{iv:blob.wrap.iv,ct:blob.wrap.ct},rk:validRk(blob.rk),un:blob.un?1:0},vault,legacy:false,rev};
   }
   const iter=clampIter(blob.iter), key=await deriveKey(pw,salt,iter);
   const hasChk=!!(blob.chk&&typeof blob.chk.iv==='string'&&typeof blob.chk.ct==='string');
@@ -842,7 +856,7 @@ async function openHeading(id){
   if(!S.vault||!cat(id)) return false;
   S.view.unlocked.add(id); return true;
 }
-const S={key:null,dekRaw:null,meta:null,vault:null,pinFails:0,view:freshView(),setup:null,newEntry:null,hf:null,
+const S={key:null,username:'',dekRaw:null,meta:null,vault:null,pinFails:0,view:freshView(),setup:null,newEntry:null,hf:null,
   hdel:null,pendingRestore:null,lastActive:Date.now(),rev:null,draftItems:null,weakPw:false,mpFails:0,session:0,panelRoot:null,
   rkPending:null,rkPendingWrap:null,rkCommitted:false,imp:null};
 function wipeKeys(){ if(S.dekRaw) S.dekRaw.fill(0); S.key=null; S.dekRaw=null; S.meta=null; }
@@ -1155,11 +1169,11 @@ async function loadDraftFiles(d){
   if(missing||d.filesLost) toast('Some attachments couldn’t be kept. Add them again before saving.','alert');
 }
 function lock(msg,force){
-  setupPw=null;
+  setupPw=null; pendingPw=null;
   const kept=stashDraft(force);
   if(clip) clearClipNow();
   closeModal(); wipeKeys();
-  Object.assign(S,{vault:null,pinFails:0,mpFails:0,view:freshView(),newEntry:null,hf:null,hdel:null,draftItems:null,weakPw:false});
+  Object.assign(S,{vault:null,username:'',pinFails:0,mpFails:0,view:freshView(),newEntry:null,hf:null,hdel:null,draftItems:null,weakPw:false});
   hideIdle(); hideUndo(); dropFileUrls(); renderApp();
   const m=kept?`${msg||'Locked.'} Your unsaved changes were kept and will be offered when you unlock.`:msg;
   if(m) setTimeout(()=>toast(m,'lock'),80);
@@ -1167,20 +1181,29 @@ function lock(msg,force){
 function failState(){ try{ return JSON.parse(store.get(FAILS))||{n:0,until:0}; }catch(e){ return {n:0,until:0}; } }
 
 async function doUnlock(btn){
-  const err=$('#u-err'), inp=$('#u-pw'), pw=inp.value, fs=failState();
+  const err=$('#u-err'), inp=$('#u-pw'), pw=inp.value, uEl=$('#u-user'), user=uEl?uEl.value.trim():'', fs=failState();
   if(Date.now()<fs.until){ err.textContent=`Too many attempts. Try again in ${Math.ceil((fs.until-Date.now())/1000)} seconds.`; return; }
+  let blob=null; try{ blob=JSON.parse(store.get(STORE)); }catch(e){}
+  const needUser=!!(blob&&blob.un);
+  if(needUser&&!user){ err.textContent='Enter your username.'; if(uEl) uEl.focus(); return; }
   if(!pw){ inp.focus(); return; }
   err.textContent=''; busy(btn,'Unlocking'); $('#mark').classList.add('spin');
-  let blob=null; try{ blob=JSON.parse(store.get(STORE)); }catch(e){}
   try{
-    const r=await openBlob(blob,pw);
+    const r=await openBlob(blob,pw,user);
     const k=r.legacy?await newDataKey(r.key,r.saltB64,r.iter):r;
-    Object.assign(S,{key:k.key,dekRaw:k.dekRaw,meta:k.meta,vault:r.vault,rev:r.rev,pinFails:0,mpFails:0,view:freshView(),lastActive:Date.now(),weakPw:!!pwIssue(pw,personalWords(r.vault))});
+    Object.assign(S,{key:k.key,dekRaw:k.dekRaw,meta:k.meta,username:k.meta.un?normUser(user):'',vault:r.vault,rev:r.rev,pinFails:0,mpFails:0,view:freshView(),lastActive:Date.now(),weakPw:!!pwIssue(pw)});
     const seeded=seedDefaults(S.vault);
     S.session=(S.session||0)+1; store.del(FAILS); announceActive(); renderApp(); keepStorage();
     if(seeded&&!r.legacy) save(false);
     gcFiles();
-    if(r.legacy){ save(false); reKeyDrafts(r.key,k.key).then(offerDrafts); } else offerDrafts();
+    const next=r.legacy?()=>reKeyDrafts(r.key,k.key).then(offerDrafts):offerDrafts;
+    if(r.legacy) save(false);
+    /* A vault made before usernames: adopt the one typed here, or ask for one. */
+    if(!S.meta.un){
+      if(!userIssue(user)) setUsername(user,pw).then(ok=>{ if(ok) toast('Username saved. Sign in with it and your password from now on.','user'); });
+      else { pendingPw=pw; openUsernameSetup(next); return; }
+    }
+    next();
   }catch(e){
     if(e&&(e.code==='damaged'||e.code==='format')){
       unbusy(btn); ($('#mark')||document.createElement('i')).classList.remove('spin');
@@ -1192,7 +1215,7 @@ async function doUnlock(btn){
     if(fs.n>=5) fs.until=Date.now()+Math.min(300,15*Math.pow(2,fs.n-5))*1000;
     store.set(FAILS,JSON.stringify(fs));
     unbusy(btn); ($('#mark')||document.createElement('i')).classList.remove('spin'); shake($('.panel'));
-    err.textContent=fs.n>=5?`Incorrect password. Try again in ${Math.round((fs.until-Date.now())/1000)} seconds.`:'That master password is incorrect.';
+    err.textContent=fs.n>=5?`Incorrect sign-in details. Try again in ${Math.round((fs.until-Date.now())/1000)} seconds.`:(needUser?'That username or password is incorrect.':'That master password is incorrect.');
     inp.select();
   }
 }
@@ -1211,12 +1234,13 @@ function renderApp(){
 }
 
 function renderSetup(){
-  const st=S.setup||(S.setup={step:1,pw:'',pinLen:4});
+  const st=S.setup||(S.setup={step:1,user:'',pw:'',pinLen:4});
   const step1=`
     <p class="step">Step 1 of 2</p>
-    <h3>Create a master password</h3>
-    <p class="psub">This opens Strongroom and encrypts everything inside it. It can’t be recovered if forgotten, so choose something memorable.</p>
+    <h3>Create your sign-in</h3>
+    <p class="psub">Your username and master password open Strongroom, and together they encrypt everything inside it. If you forget either, only a recovery key (set up in a moment) can get you back in.</p>
     <form id="f-setup1" autocomplete="off">
+      <label class="field"><span class="label">Username</span><input class="input" id="s-user" value="${esc(st.user||'')}" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40"><div class="hint">Letters or numbers, no spaces. Not case-sensitive.</div></label>
       <label class="field"><span class="label">Master password</span>
         <div class="pw"><input class="input" type="password" id="s-pw" autocomplete="new-password"><button type="button" class="iconbtn" data-act="peek" data-for="s-pw" aria-label="Show password">${ico('eye')}</button></div>
         <div class="meter"><i></i></div><div class="hint">${PW_HINT}</div>
@@ -1242,15 +1266,16 @@ function renderSetup(){
     <div class="panel">${st.step===1?step1:step2}</div>
     ${st.step===1?`<div class="gate-links"><button class="linkbtn" data-act="restore">Restore from a backup file</button></div>`:''}
   </div></div>`;
-  const f=$(st.step===1?'#s-pw':'#s-pin'); if(f) f.focus();
+  const f=$(st.step===1?'#s-user':'#s-pin'); if(f) f.focus();
 }
 
 function renderUnlock(){
   $app.innerHTML=`<div class="gate"><button type="button" class="look-btn" data-act="look-toggle" title="Switch light or dark" aria-label="Switch to ${document.documentElement.getAttribute('data-look')==='light'?'dark':'light'} look">${ico(document.documentElement.getAttribute('data-look')==='light'?'moon':'sun',19)}</button><div class="gate-card">
-    ${brandHTML('Enter your master password to open the vault.')}
+    ${brandHTML(((readBlob()||{}).un?'Enter your username and master password':'Enter your master password')+' to open the vault.')}
     ${storageWarn()}
     <div class="panel">
       <form id="f-unlock" autocomplete="off">
+        <label class="field"><span class="label">Username</span><input class="input" id="u-user" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40"></label>
         <label class="field"><span class="label">Master password</span>
           <div class="pw"><input class="input" type="password" id="u-pw" autocomplete="current-password"><button type="button" class="iconbtn" data-act="peek" data-for="u-pw" aria-label="Show password">${ico('eye')}</button></div>
         </label>
@@ -1258,9 +1283,9 @@ function renderUnlock(){
         <button class="btn brass block" type="submit">${ico('unlock',17)}Unlock</button>
       </form>
     </div>
-    <div class="gate-links"><button class="linkbtn" data-act="forgot">Forgot your master password?</button></div>
+    <div class="gate-links"><button class="linkbtn" data-act="forgot">Forgot your username or password?</button></div>
   </div></div>`;
-  setTimeout(()=>{const i=$('#u-pw'); if(i) i.focus();},50);
+  setTimeout(()=>{const i=$('#u-user'); if(i) i.focus();},50);
 }
 
 /* ================= renderers: main ================= */
@@ -1720,7 +1745,7 @@ async function deleteEmptyHeading(){
 async function verifyMaster(pw){
   const meta=S.meta, raw=S.dekRaw; if(!meta||!raw) return false;
   try{
-    const kek=await deriveKey(pw,fromB64(meta.salt),meta.iter), got=await decBytes(kek,meta.wrap);
+    const kek=await deriveKey(meta.un?signinSecret(S.username,pw):pw,fromB64(meta.salt),meta.iter), got=await decBytes(kek,meta.wrap);
     return got.length===raw.length&&got.every((b,i)=>b===raw[i]);
   }catch(e){ return false; }
 }
@@ -1829,8 +1854,8 @@ function settingsView(view,standalone){
         <select class="input sm" id="set-autolock" aria-label="Auto-lock time">${AUTOLOCK_OPTS.map(m=>`<option value="${m}" ${m===v.autoLock?'selected':''}>${m} min</option>`).join('')}</select></div>
       <div class="set-row"><div class="txt"><strong>Lock when I leave</strong><span>Lock completely as soon as you switch tabs or apps, or your screen turns off. Even when this is off, open headings close and need your PIN again.</span></div>
         <button type="button" class="switch ${v.lockOnHide?'on':''}" data-act="toggle-lockhide" role="switch" aria-checked="${v.lockOnHide}" aria-label="Lock when I leave"><span></span></button></div>
-      <div class="set-row"><div class="txt"><strong>Master password</strong><span>Opens Strongroom and protects everything in it.</span></div>
-        <button class="btn sm" data-act="set-master">Change password</button></div>
+      <div class="set-row"><div class="txt"><strong>Sign-in</strong><span>${S.username?`Username <b style="font-weight:600">${esc(S.username)}</b> and your master password.`:'Your master password. Add a username here.'}</span></div>
+        <button class="btn sm" data-act="set-master">Change</button></div>
       <div class="set-row"><div class="txt"><strong>Backup</strong><span>Last exported: <b id="last-backup" style="font-weight:600">${v.lastBackup?esc(fmtDate(v.lastBackup))+(v.lastBackupLite?' (without attachments)':''):'never'}</b>. Backup files stay encrypted with your master password.${(st=>st.n?` Attachments: ${st.n} ${plural(st.n,'file','files')}, ${fmtSize(st.bytes)}.`:'')(attachStats())}</span></div>
         <div class="set-btns"><button class="btn sm" data-act="export">${ico('download',14)}Export</button><button class="btn sm" data-act="restore">${ico('upload',14)}Restore</button></div></div>
       <div class="set-row"><div class="txt"><strong>Import passwords</strong><span>From Apple Passwords, Google Password Manager or another app’s CSV export.</span></div>
@@ -1860,10 +1885,10 @@ function settingsView(view,standalone){
       <div class="err" id="cp-err"></div>
       <div class="modal-actions">${panelBack('profile')}<button type="submit" class="btn brass">Save PIN</button></div>
     </form>`;
-  else if(view==='master') h=`<h2>Change master password</h2><p class="sub">Your vault is re-locked with the new password. Your recovery key keeps working. Backup files you exported earlier keep the old password.</p>
-    <form id="f-master" autocomplete="off">${masterFieldsHTML()}
+  else if(view==='master') h=`<h2>Change sign-in details</h2><p class="sub">Change your username, your master password, or both. Leave the new password empty to keep your current one. Your recovery key keeps working. Backup files you exported earlier keep the old details.</p>
+    <form id="f-master" autocomplete="off"><label class="field mt"><span class="label">Username</span><input class="input" id="m-user" value="${esc(S.username||'')}" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40"></label>${masterFieldsHTML()}
       <div class="err" id="m-err"></div>
-      <div class="modal-actions">${standalone?panelBack('close'):panelBack('home')}<button type="submit" class="btn brass">Change password</button></div>
+      <div class="modal-actions">${standalone?panelBack('close'):panelBack('home')}<button type="submit" class="btn brass">Save changes</button></div>
     </form>`;
   else if(view==='erase') h=eraseFormHTML(true,panelBack('home'));
   else if(view==='rk-auth') h=`<h2>${rk?'Replace your recovery key':'Set up a recovery key'}</h2>
@@ -1995,7 +2020,7 @@ function commitRk(){
 function rkEmail(){
   const p=(S.vault&&S.vault.profile)||{};
   if(!p.email||!EMAIL_RE.test(p.email)||!S.rkPending) return;
-  const body=`Your Strongroom recovery key:\n\n${S.rkPending}\n\nIf you forget your master password: open Strongroom, choose “Forgot your master password?”, then “Use your recovery key”, and enter this key to choose a new master password.\n\nKeep this email private. Anyone with this key and a copy of your vault could open it.`;
+  const body=`Your Strongroom recovery key:\n\n${S.rkPending}\n\nIf you forget your username or master password: open Strongroom, choose “Forgot your username or password?”, then “Use your recovery key”, and enter this key to choose a new username and master password.\n\nKeep this email private. Anyone with this key and a copy of your vault could open it.`;
   const href=`mailto:${p.email}?subject=${encodeURIComponent('Your Strongroom recovery key')}&body=${encodeURIComponent(body)}`;
   const a=document.createElement('a'); a.href=href; a.rel='noopener'; document.body.appendChild(a); a.click(); a.remove();
   toast('Send the email from your email app, then tick the box below. If it didn’t open, use Download or Copy.','mail');
@@ -2003,7 +2028,7 @@ function rkEmail(){
 async function rkDownload(){
   if(!S.rkPending||!S.vault) return;
   const p=S.vault.profile||{}, d=new Date(), pending=S.rkPending;
-  const text=`STRONGROOM RECOVERY KIT\n\n${fullName(p)?`Name: ${fullName(p)}\n`:''}${p.email?`Email: ${p.email}\n`:''}Created: ${d.toLocaleDateString(undefined,{day:'numeric',month:'long',year:'numeric'})}\n\nRecovery key:\n\n    ${S.rkPending}\n\nHow to use it\nOpen Strongroom and choose “Forgot your master password?”, then “Use your recovery key”. Enter this key and choose a new master password.\n\nKeep this somewhere safe and separate from your backup files. Anyone with this key and a copy of your vault could open it. If you create a new recovery key, this one stops working for your vault, but backup files made before then still open with it. After replacing it, export a fresh backup and delete the older ones.\n`;
+  const text=`STRONGROOM RECOVERY KIT\n\n${fullName(p)?`Name: ${fullName(p)}\n`:''}${p.email?`Email: ${p.email}\n`:''}Created: ${d.toLocaleDateString(undefined,{day:'numeric',month:'long',year:'numeric'})}\n\nRecovery key:\n\n    ${S.rkPending}\n\nHow to use it\nOpen Strongroom and choose “Forgot your username or password?”, then “Use your recovery key”. Enter this key and choose a new username and master password.\n\nKeep this somewhere safe and separate from your backup files. Anyone with this key and a copy of your vault could open it. If you create a new recovery key, this one stops working for your vault, but backup files made before then still open with it. After replacing it, export a fresh backup and delete the older ones.\n`;
   if(!await offerFile('Strongroom Recovery Kit.txt',text,'text/plain')) return;
   if(S.rkPending!==pending||!commitRk()) return;
   toast('Recovery kit downloaded','download');
@@ -2027,9 +2052,10 @@ async function doRkAuth(btn){
 /* ================= recover with the recovery key (lock screen) ================= */
 function openRecover(){
   openModal(`<h2>Use your recovery key</h2>
-    <p class="sub">Enter the recovery key you saved, then choose a new master password. Your PIN and everything in your vault stay the same.</p>
+    <p class="sub">Enter the recovery key you saved, then choose your username and a new master password. Your PIN and everything in your vault stay the same.</p>
     <form id="f-recover" autocomplete="off">
       <label class="field mt"><span class="label">Recovery key</span><input class="input mono rk-input" id="rc-key" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" autofocus></label>
+      <label class="field mt"><span class="label">Username</span><input class="input" id="rc-user" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40"><div class="hint">The username you’ll sign in with from now on. It can be the same as before.</div></label>
       <label class="field mt"><span class="label">New master password</span><div class="pw"><input class="input" type="password" id="rc-new" autocomplete="new-password"><button type="button" class="iconbtn" data-act="peek" data-for="rc-new" aria-label="Show password">${ico('eye')}</button></div>
         <div class="meter"><i></i></div><div class="hint">${PW_HINT}</div></label>
       <label class="field mt"><span class="label">Confirm new master password</span><input class="input" type="password" id="rc-new2" autocomplete="new-password"></label>
@@ -2044,6 +2070,7 @@ async function doRecover(btn){
   const fs=failState();
   if(Date.now()<fs.until){ err.textContent=`Too many attempts. Try again in ${Math.ceil((fs.until-Date.now())/1000)} seconds.`; return; }
   if(normRK(code).length!==24){ err.textContent='Enter the full 24-character recovery key.'; return; }
+  const rcu=$('#rc-user').value, ui=userIssue(rcu); if(ui){ err.textContent=ui; $('#rc-user').focus(); return; }
   const issue=pwIssue(n1); if(issue){ err.textContent=issue; return; }
   if(n1!==n2){ err.textContent='The new passwords don’t match.'; return; }
   const blob=readBlob();
@@ -2066,15 +2093,15 @@ async function doRecover(btn){
   }catch(e){ unbusy(btn); const e2=$('#rc-err'); if(e2) e2.textContent='The key is right, but the saved vault data is damaged. Restore from a backup instead.'; return; }
   const pi=pwIssue(n1,personalWords(vault)); if(pi){ unbusy(btn); const e2=$('#rc-err'); if(e2) e2.textContent=pi; return; }
   busy(btn,'Setting new password');
-  const salt=rand(16), kek2=await deriveKey(n1,salt,ITER), wrap=await encBytes(kek2,raw);
+  const salt=rand(16), kek2=await deriveKey(signinSecret(rcu,n1),salt,ITER), wrap=await encBytes(kek2,raw);
   if(S.vault) return;
-  Object.assign(S,{key,dekRaw:raw,meta:{iter:ITER,salt:toB64(salt),wrap,rk:validRk(blob.rk)},vault,rev:typeof blob.rev==='string'?blob.rev:null,
+  Object.assign(S,{key,dekRaw:raw,meta:{iter:ITER,salt:toB64(salt),wrap,rk:validRk(blob.rk),un:1},username:normUser(rcu),vault,rev:typeof blob.rev==='string'?blob.rev:null,
     pinFails:0,mpFails:0,view:freshView(),lastActive:Date.now(),weakPw:false});
   seedDefaults(S.vault);
   if(!await save(false)) return;
   gcFiles();
   S.session=(S.session||0)+1; store.del(FAILS); announceActive(); closeModal(); renderApp(); keepStorage();
-  toast('Vault recovered. Your new master password is set.','lock');
+  toast('Vault recovered. Your new username and password are set.','lock');
   offerDrafts();
 }
 
@@ -2116,25 +2143,60 @@ async function doForgotPin(btn){
   closeModal(); toast('PIN reset. Use your new PIN from now on.','lock');
 }
 
+/* Re-locks the data key with username + password. */
+async function setUsername(user,pw){
+  if(!S.vault||!S.dekRaw) return false;
+  const salt=rand(16), kek=await deriveKey(signinSecret(user,pw),salt,ITER);
+  if(!S.vault||!S.dekRaw) return false;
+  const wrap=await encBytes(kek,S.dekRaw);
+  if(!S.vault) return false;
+  const prev={meta:S.meta,username:S.username};
+  S.meta={...S.meta,iter:ITER,salt:toB64(salt),wrap,un:1}; S.username=normUser(user);
+  if(!await save(false)){ if(S.vault){ S.meta=prev.meta; S.username=prev.username; } return false; }
+  const row=$('#set-body'); if(row&&$('[data-act=set-master]')) settingsView('home');
+  return true;
+}
+function openUsernameSetup(next){
+  openModal(`<div class="pin-ico">${ico('user',22)}</div><h2>Choose a username</h2>
+    <p class="sub">Strongroom now signs in with a username as well as your master password. Choose one you’ll remember. You’ll need both from now on.</p>
+    <form id="f-uname" autocomplete="off">
+      <label class="field mt"><span class="label">Username</span><input class="input" id="un-user" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40" autofocus><div class="hint">Letters or numbers, no spaces. Not case-sensitive.</div></label>
+      <div class="err" id="un-err"></div>
+      <div class="modal-actions"><button type="button" class="btn ghost" data-act="close">Later</button><button type="submit" class="btn brass">Save username</button></div>
+    </form>`,{cls:'small',onClose:()=>{ pendingPw=null; if(next) next(); }});
+}
+async function doSetUsername(btn){
+  const u=$('#un-user').value, err=$('#un-err'); err.textContent='';
+  const ui=userIssue(u); if(ui){ err.textContent=ui; return; }
+  if(!pendingPw){ closeModal(); return; }
+  busy(btn,'Saving');
+  if(!await setUsername(u,pendingPw)){ unbusy(btn); return; }
+  closeModal(); toast('Username saved. Sign in with it and your password from now on.','user');
+}
 async function doChangeMaster(btn){
-  const cur=$('#m-cur').value, n1=$('#m-new').value, n2=$('#m-new2').value, err=$('#m-err');
+  const ue=$('#m-user'), user=ue?ue.value:S.username, cur=$('#m-cur').value, n1=$('#m-new').value, n2=$('#m-new2').value, err=$('#m-err');
   err.textContent='';
+  const ui=userIssue(user); if(ui){ err.textContent=ui; if(ue) ue.focus(); return; }
   if(!cur){ $('#m-cur').focus(); return; }
-  const issue=pwIssue(n1,personalWords(S.vault)); if(issue){ err.textContent=issue; return; }
-  if(n1!==n2){ err.textContent='The new passwords don’t match.'; return; }
-  if(n1===cur){ err.textContent='Choose a password that’s different from your current one.'; return; }
+  if(n1||n2){
+    const issue=pwIssue(n1); if(issue){ err.textContent=issue; return; }
+    if(n1!==n2){ err.textContent='The new passwords don’t match.'; return; }
+  }
+  const newPw=n1||cur, nu=normUser(user);
+  if(nu===S.username&&newPw===cur&&S.meta&&S.meta.un){ err.textContent='Nothing has changed yet. Edit your username, or enter a new password.'; return; }
   busy(btn,'Checking');
   const curOk=await verifyMaster(cur); if(!S.vault) return;
   if(!curOk){ unbusy(btn); if(noteMasterFail()) return; err.textContent=`Your current password is incorrect. ${attemptsLeft(MAX_PIN_FAILS-S.mpFails)}.`; return; }
   S.mpFails=0;
-  const salt=rand(16), kek=await deriveKey(n1,salt,ITER);
+  const salt=rand(16), kek=await deriveKey(signinSecret(nu,newPw),salt,ITER);
   if(!S.vault||!S.dekRaw) return;
   const wrap=await encBytes(kek,S.dekRaw);
   if(!S.vault) return;
-  S.meta={...S.meta,iter:ITER,salt:toB64(salt),wrap}; S.weakPw=false;
+  const prev={meta:S.meta,username:S.username};
+  S.meta={...S.meta,iter:ITER,salt:toB64(salt),wrap,un:1}; S.username=nu; S.weakPw=!!pwIssue(newPw);
   if(S.vault.lastBackup) S.vault.staleBackups='password';
-  if(!await save(false)) return;
-  closeModal(); renderReminders(); toast('Master password changed','lock');
+  if(!await save(false)){ if(S.vault){ S.meta=prev.meta; S.username=prev.username; } return; }
+  closeModal(); renderReminders(); toast('Sign-in details changed','lock');
 }
 
 /* ================= backups & reminders ================= */
@@ -2224,7 +2286,7 @@ async function exportBackup(){
   if(withFiles&&files.length<used.size) toast('Some attachments aren’t stored in this browser, so they’re not in this backup.','alert');
   let ok=false;
   try{
-    ok=await downloadJSON({app:'Strongroom',about:(withFiles||!st.n?'Encrypted backup.':'Encrypted backup, without attachments.')+' Open Strongroom and choose Restore, then enter your master password. If you forget it, restore this file and then use your recovery key.',exportedAt:new Date().toISOString(),vault:blob,files},
+    ok=await downloadJSON({app:'Strongroom',about:(withFiles||!st.n?'Encrypted backup.':'Encrypted backup, without attachments.')+' Open Strongroom and choose Restore, then enter your username and master password. If you forget it, restore this file and then use your recovery key.',exportedAt:new Date().toISOString(),vault:blob,files},
       `strongroom-backup-${stamp().slice(0,10)}${withFiles||!st.n?'':'-no-attachments'}.json`);
   }catch(e){ toast('That backup was too large to create. Export it without attachments instead.','alert'); return; }
   if(!ok||!S.vault||S.vault!==v) return;
@@ -2239,7 +2301,7 @@ function backupDue(){
   if(!n||Date.now()<v.backupSnooze) return '';
   if(v.staleBackups&&v.lastBackup) return v.staleBackups==='key'
     ?'You replaced your recovery key. Export a fresh backup, then delete older backup files, which still open with the old key.'
-    :'You changed your master password. Export a fresh backup, then delete older backup files, which still open with the old password.';
+    :'You changed your sign-in details. Export a fresh backup, then delete older backup files, which still open with the old ones.';
   if(!v.lastBackup) return (n>=3||v.changes>=5)?'You haven’t backed up yet. A backup file is the only way back if this browser’s data is ever cleared.':'';
   const days=Math.floor((Date.now()-v.lastBackup)/86400000);
   if(days>=(storageRisk()?7:14)) return `It’s been ${days} days since your last backup.`;
@@ -2279,18 +2341,21 @@ function handleBackup(text){
   if(!b||typeof b.salt!=='string'||typeof b.iv!=='string'||typeof b.ct!=='string'){ toast('That isn’t a Strongroom backup file','alert'); return; }
   S.pendingRestore=b; S.pendingFiles=Array.isArray(d&&d.files)?d.files:[];
   const replacing=!!(S.vault||store.get(STORE));
-  openModal(`<h2>Restore backup</h2><p class="sub">Enter the master password that was in use when this backup was exported.${replacing?' <strong>Restoring replaces everything currently in Strongroom.</strong> A safety copy of your current vault downloads first.':''}</p>
+  openModal(`<h2>Restore backup</h2><p class="sub">Enter the ${b.un?'username and master password':'master password'} that ${b.un?'were':'was'} in use when this backup was exported.${replacing?' <strong>Restoring replaces everything currently in Strongroom.</strong> A safety copy of your current vault downloads first.':''}</p>
     <form id="f-restore" autocomplete="off">
-      <label class="field mt"><span class="label">Backup’s master password</span><div class="pw"><input class="input" type="password" id="r-pw" autocomplete="off" autofocus><button type="button" class="iconbtn" data-act="peek" data-for="r-pw" aria-label="Show password">${ico('eye')}</button></div></label>
+      ${b.un?'<label class="field mt"><span class="label">Backup’s username</span><input class="input" id="r-user" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="40" autofocus></label>':''}
+      <label class="field mt"><span class="label">Backup’s master password</span><div class="pw"><input class="input" type="password" id="r-pw" autocomplete="off" ${b.un?'':'autofocus'}><button type="button" class="iconbtn" data-act="peek" data-for="r-pw" aria-label="Show password">${ico('eye')}</button></div></label>
       <div class="err" id="r-err"></div>
       <div class="modal-actions"><button type="button" class="btn ghost" data-act="close">Cancel</button><button type="submit" class="btn brass">Restore</button></div>
     </form>`);
 }
 async function doRestore(btn){
-  const pw=$('#r-pw').value; if(!pw||!S.pendingRestore) return;
+  const pw=$('#r-pw').value, ru=$('#r-user'), user=ru?ru.value:'';
+  if(ru&&!user.trim()){ $('#r-err').textContent='Enter the backup’s username.'; ru.focus(); return; }
+  if(!pw||!S.pendingRestore) return;
   busy(btn,'Decrypting');
   try{
-    const r=await openBlob(S.pendingRestore,pw);
+    const r=await openBlob(S.pendingRestore,pw,user);
     const k=r.legacy?await newDataKey(r.key,r.saltB64,r.iter):r;
     await chain;
     unbusy(btn); busy(btn,'Saving a safety copy');
@@ -2300,21 +2365,22 @@ async function doRestore(btn){
     const hadVault=gate==='saved';
     const pendingFiles=S.pendingFiles||[]; S.pendingFiles=null;
     wipeKeys();
-    Object.assign(S,{key:k.key,dekRaw:k.dekRaw,meta:k.meta,vault:r.vault,rev:storedRev(),pinFails:0,mpFails:0,view:freshView(),setup:null,pendingRestore:null,lastActive:Date.now(),draftItems:null,weakPw:!!pwIssue(pw,personalWords(r.vault))});
+    Object.assign(S,{key:k.key,dekRaw:k.dekRaw,meta:k.meta,username:k.meta.un?normUser(user):'',vault:r.vault,rev:storedRev(),pinFails:0,mpFails:0,view:freshView(),setup:null,pendingRestore:null,lastActive:Date.now(),draftItems:null,weakPw:!!pwIssue(pw)});
     store.del(DRAFT);
     seedDefaults(S.vault);
     const nf=await restoreFiles(pendingFiles);
     if(!await save(false)) return;
     S.session=(S.session||0)+1; announceActive(); store.del(FAILS); closeModal(); renderApp(); keepStorage();
     const n=r.vault.entries.length;
-    toast(`Restored ${n} ${plural(n,'entry','entries')}${nf?` and ${nf} ${plural(nf,'file','files')}`:''}. Your master password and PIN are now the ones from this backup.${hadVault?' A safety copy of the previous vault was saved first.':''}`,'check');
-  }catch(e){ unbusy(btn); const re=$('#r-err'); if(re) re.textContent=e&&e.code==='damaged'?'The password is right, but this backup file is damaged.':'That password doesn’t open this backup.'; }
+    toast(`Restored ${n} ${plural(n,'entry','entries')}${nf?` and ${nf} ${plural(nf,'file','files')}`:''}. Your sign-in details and PIN are now the ones from this backup.${hadVault?' A safety copy of the previous vault was saved first.':''}`,'check');
+    if(!S.meta.un){ pendingPw=pw; openUsernameSetup(); }
+  }catch(e){ unbusy(btn); const re=$('#r-err'); if(re) re.textContent=e&&e.code==='damaged'?'The password is right, but this backup file is damaged.':(ru?'That username or password doesn’t open this backup.':'That password doesn’t open this backup.'); }
 }
 
 function openForgot(){
   const hasRk=!!validRk((readBlob()||{}).rk);
-  openModal(`<h2>Forgot your master password?</h2>
-    <p class="sub">Strongroom never stores your master password, so nobody can reset it for you. ${hasRk?'Use your recovery key to choose a new one.':'This vault has no recovery key, so you can restore an exported backup (using that backup’s password), or erase this vault and start again.'}</p>
+  openModal(`<h2>Forgot your username or password?</h2>
+    <p class="sub">Strongroom never stores your username or master password, so nobody can reset them for you. ${hasRk?'Use your recovery key to choose new ones.':'This vault has no recovery key, so you can restore an exported backup (using that backup’s sign-in details), or erase this vault and start again.'}</p>
     <div class="sheet">
       ${hasRk?`<button class="sheet-btn" data-act="recover">${ico('key',18)}<span>Use your recovery key</span></button>`:''}
       <button class="sheet-btn" data-act="restore">${ico('upload',18)}<span>Restore from a backup file</span></button>
@@ -2342,7 +2408,7 @@ async function doErase(btn){
   if(clip) clearClipNow();
   await fileClear().catch(()=>{}); dropFileUrls();
   store.del(STORE); store.del(FAILS); store.del(DRAFT); closeModal();
-  wipeKeys(); Object.assign(S,{vault:null,setup:null,view:freshView(),rev:null,weakPw:false});
+  wipeKeys(); Object.assign(S,{vault:null,username:'',setup:null,view:freshView(),rev:null,weakPw:false});
   hideIdle(); hideUndo(); renderApp();
   toast(gate==='saved'?'Vault erased. A safety copy was saved first.':gate==='skipped'?'Vault erased without a safety copy.':'Vault erased','trash');
 }
@@ -2350,11 +2416,13 @@ async function doErase(btn){
 function updateMeter(inp){
   const fld=inp.closest('.field'); if(!fld) return;
   const bar=fld.querySelector('.meter i'), hint=fld.querySelector('.hint'); if(!bar) return;
-  const issue=inp.value?pwIssue(inp.value,inp.id==='rc-new'?[]:personalWords(S.vault)):'';
-  let s=strength(inp.value); if(issue) s=Math.min(s,1);
+  const uEl=$('#s-user')||$('#m-user')||$('#rc-user'), un=uEl?normUser(uEl.value).replace(/[^a-z0-9]/g,''):'';
+  const personal=(inp.id==='rc-new'?[]:personalWords(S.vault)).concat(un.length>=3?[un]:[]);
+  const issue=inp.value?pwIssue(inp.value):'', advice=inp.value&&!issue?pwAdvice(inp.value,personal):'';
+  let s=strength(inp.value); if(issue) s=Math.min(s,1); else if(advice) s=Math.min(s,2);
   const C=['#e3796d','#e3796d','#e3b46d','#8fc98a','#5fbf8f'], L=['Too short','Weak','Fair','Strong','Very strong'];
   bar.style.width=inp.value?`${Math.max(8,s*25)}%`:'0'; bar.style.background=C[s];
-  if(hint){ hint.textContent=!inp.value?PW_HINT:(issue||L[s]); hint.style.color=issue?'var(--danger)':''; }
+  if(hint){ hint.textContent=!inp.value?PW_HINT:(issue||advice||L[s]); hint.style.color=issue?'var(--danger)':''; hint.classList.toggle('caution',!!advice); }
 }
 
 /* ================= undo after deleting ================= */
@@ -3006,10 +3074,11 @@ document.addEventListener('submit',async ev=>{
   const f=ev.target, btn=ev.submitter||f.querySelector('[type="submit"]');
   switch(f.id){
     case 'f-setup1': {
-      const pw=$('#s-pw').value, pw2=$('#s-pw2').value, err=$('#s-err');
+      const user=$('#s-user').value, pw=$('#s-pw').value, pw2=$('#s-pw2').value, err=$('#s-err');
+      const ui=userIssue(user); if(ui){ err.textContent=ui; $('#s-user').focus(); return; }
       const issue=pwIssue(pw); if(issue){ err.textContent=issue; return; }
       if(pw!==pw2){ err.textContent='The passwords don’t match.'; return; }
-      S.setup.pw=pw; S.setup.step=2; renderSetup(); return;
+      S.setup.user=normUser(user); S.setup.pw=pw; S.setup.step=2; renderSetup(); return;
     }
     case 'f-setup2': return once('setup',async()=>{
       const st=S.setup, p=$('#s-pin').value, p2=$('#s-pin2').value, err=$('#s-err');
@@ -3018,7 +3087,8 @@ document.addEventListener('submit',async ev=>{
       if(p!==p2){ err.textContent='The PINs don’t match.'; return; }
       if(store.get(STORE)){ S.setup=null; renderApp(); toast('A vault was already created in another tab. Unlock it here instead.','alert'); return; }
       busy(btn,'Creating vault'); $('#mark').classList.add('spin');
-      const salt=rand(16), ps=rand(16), kek=await deriveKey(st.pw,salt,ITER), k=await newDataKey(kek,toB64(salt),ITER);
+      const salt=rand(16), ps=rand(16), kek=await deriveKey(signinSecret(st.user,st.pw),salt,ITER), k=await newDataKey(kek,toB64(salt),ITER);
+      k.meta.un=1; S.username=normUser(st.user);
       S.key=k.key; S.dekRaw=k.dekRaw; S.meta=k.meta;
       S.vault={v:1,createdAt:Date.now(),pinLength:st.pinLen,pinSalt:toB64(ps),pinHash:await hashPin(p,ps),autoLock:5,lastBackup:0,manualOrder:1,profile:{first:'',last:'',email:''},recoverySnooze:0,changes:0,backupSnooze:0,lockOnHide:false,
         categories:[{id:uid(),name:'Personal',color:PALETTE[0][1]},{id:uid(),name:'Banking',color:PALETTE[1][1]},{id:uid(),name:'Work',color:PALETTE[2][1]},{id:uid(),name:'Yachting',color:PALETTE[5][1]}],seededYachting:1,
@@ -3040,6 +3110,7 @@ document.addEventListener('submit',async ev=>{
     case 'f-onboard': once('onboard',async()=>{ busy(btn,'Saving'); await onboardNext(true); unbusy(btn); }); return;
     case 'f-rk-auth': once('rkauth',()=>doRkAuth(btn)); return;
     case 'f-recover': once('recover',()=>doRecover(btn)); return;
+    case 'f-uname': once('uname',()=>doSetUsername(btn)); return;
   }
 });
 
