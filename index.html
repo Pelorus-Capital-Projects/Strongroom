@@ -655,6 +655,7 @@ function fmtDate(ts){
 }
 function greeting(){const h=new Date().getHours();return h<5?'Good evening':h<12?'Good morning':h<18?'Good afternoon':'Good evening';}
 function isWeakPin(p){ if(/^(\d)\1+$/.test(p)) return true; return '01234567890'.includes(p)||'09876543210'.includes(p); }
+const APP_VERSION='2026.11.28b';
 const PW_HINT='At least 14 characters. Anything you’ll remember: letters, numbers, spaces and symbols all count.';
 const COMMON=['password','passw0rd','p@ssw0rd','p@ssword','qwerty','qwertyuiop','asdfgh','asdfghjkl','zxcvbn','letmein','welcome','iloveyou','admin',
   'monkey','dragon','football','baseball','soccer','sunshine','princess','master','superman','batman','trustno1','starwars','whatever','shadow','login',
@@ -1859,11 +1860,12 @@ function settingsView(view,standalone){
         <button class="btn sm" data-act="set-master">Change</button></div>
       <div class="set-row"><div class="txt"><strong>Backup</strong><span>Last exported: <b id="last-backup" style="font-weight:600">${v.lastBackup?esc(fmtDate(v.lastBackup))+(v.lastBackupLite?' (without attachments)':''):'never'}</b>. Backup files stay encrypted with your master password.${(st=>st.n?` Attachments: ${st.n} ${plural(st.n,'file','files')}, ${fmtSize(st.bytes)}.`:'')(attachStats())}</span></div>
         <div class="set-btns"><button class="btn sm" data-act="export">${ico('download',14)}Export</button><button class="btn sm" data-act="restore">${ico('upload',14)}Restore</button></div></div>
-      <div class="set-row"><div class="txt"><strong>Import passwords</strong><span>From Apple Passwords, Google Password Manager or another app’s CSV export.</span></div>
+      <div class="set-row"><div class="txt"><strong>Import passwords</strong><span>From Apple Passwords, Google Password Manager, another app’s CSV export, or a Strongroom import file.</span></div>
         <button class="btn sm" data-act="import">${ico('upload',14)}Import</button></div>
       <div class="set-row danger"><div class="txt"><strong>Erase vault</strong><span>Delete everything stored in this browser. Needs your PIN.</span></div>
         <button class="btn sm danger" data-act="set-erase">Erase</button></div>
     </div>
+    <p class="hint" style="text-align:center;margin-top:14px">Strongroom version ${APP_VERSION}</p>
     <div class="modal-actions"><button class="btn brass" data-act="close">Done</button></div>`;
   else if(view==='profile') h=`<div class="prof-head"><button type="button" class="avatar lg" data-act="photo-pick" title="${p.photo?'Change photo':'Add a photo'}" aria-label="${p.photo?'Change profile photo':'Add a profile photo'}">${avatarInner(p)}<span class="cam">${ico('camera',12)}</span></button>
       <div class="ph-t"><h2>${esc(fullName(p)||'Your profile')}</h2><p class="sub">${p.email?esc(p.email):'Add your name and email address.'}</p>
@@ -2338,6 +2340,17 @@ function pickBackup(){
 }
 function handleBackup(text){
   let d=null; try{ d=JSON.parse(text); }catch(e){}
+  /* An import file chosen under Restore: hand it to Import instead of refusing it. */
+  if(d&&d.app==='Strongroom'&&d.kind==='import'){
+    if(!S.vault){ toast(store.get(STORE)?'That’s an import file, not a backup. Sign in, then choose it under Settings › Import passwords.':'That’s an import file, not a backup. Set up Strongroom first, then choose it under Settings › Import passwords.','alert'); return; }
+    if(d.locked&&typeof d.locked==='object'){ askImportPassphrase(d); return; }
+    try{
+      const res=parseOwnImport(d), seen=new Set(S.vault.entries.flatMap(entrySigs));
+      res.items.forEach(it=>{ const sg=itemSig(it); it.dup=seen.has(sg); seen.add(sg); });
+      S.imp=res; showImportPreview();
+    }catch(e){ toast('That import file has no entries in it.','alert'); }
+    return;
+  }
   const b=d&&(d.vault||d);
   if(!b||typeof b.salt!=='string'||typeof b.iv!=='string'||typeof b.ct!=='string'){ toast('That isn’t a Strongroom backup file','alert'); return; }
   S.pendingRestore=b; S.pendingFiles=Array.isArray(d&&d.files)?d.files:[];
