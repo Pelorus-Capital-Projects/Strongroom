@@ -211,7 +211,7 @@ body.is-dragging *{cursor:grabbing!important}
 .notes{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:3px;line-height:1.6}
 .e-foot{display:flex;align-items:center;gap:8px;padding-top:16px;flex-wrap:wrap}
 .meta{color:var(--dim);font-size:12.5px}
-.add-row{display:flex;align-items:center;gap:10px;width:100%;padding:14px 20px;color:var(--fog);font-size:14px;text-align:left;transition:color .15s,background .15s}
+.add-row{display:flex;align-items:center;gap:10px;width:100%;padding:14px 20px;color:var(--brass);font-weight:500;font-size:14px;text-align:left;transition:color .15s,background .15s}
 .add-row:hover{color:rgb(var(--c-rgb));background:rgba(var(--c-rgb),.05)}
 .drawer-empty{padding:20px 20px 6px;color:var(--dim);font-size:14px}
 
@@ -655,7 +655,7 @@ function fmtDate(ts){
 }
 function greeting(){const h=new Date().getHours();return h<5?'Good evening':h<12?'Good morning':h<18?'Good afternoon':'Good evening';}
 function isWeakPin(p){ if(/^(\d)\1+$/.test(p)) return true; return '01234567890'.includes(p)||'09876543210'.includes(p); }
-const APP_VERSION='2026.11.28b';
+const APP_VERSION='2026.11.28c';
 const PW_HINT='At least 14 characters. Anything you’ll remember: letters, numbers, spaces and symbols all count.';
 const COMMON=['password','passw0rd','p@ssw0rd','p@ssword','qwerty','qwertyuiop','asdfgh','asdfghjkl','zxcvbn','letmein','welcome','iloveyou','admin',
   'monkey','dragon','football','baseball','soccer','sunshine','princess','master','superman','batman','trustno1','starwars','whatever','shadow','login',
@@ -1254,7 +1254,7 @@ function renderSetup(){
   const step2=`
     <p class="step">Step 2 of 2</p>
     <h3>Set your PIN</h3>
-    <p class="psub">Your PIN opens a heading to see or change what’s in it, and protects Settings. Adding new entries never needs it.</p>
+    <p class="psub">Your PIN opens a heading to see, add or change what’s in it, and protects Settings.</p>
     <form id="f-setup2" autocomplete="off">
       <div class="seg">${[4,6].map(n=>`<button type="button" data-act="setup-len" data-n="${n}" class="${st.pinLen===n?'on':''}">${n} digits</button>`).join('')}</div>
       <label class="field mt"><span class="label">PIN</span><input class="input pin-input" id="s-pin" type="password" inputmode="numeric" maxlength="${st.pinLen}" autocomplete="off"></label>
@@ -1307,7 +1307,6 @@ function renderMain(){
     <div id="reminder"></div>
     <div class="toolbar">
       <label class="search">${ico('search',17)}<input class="input" id="q" type="search" placeholder="Search open headings" value="${esc(S.view.query)}" autocomplete="off" spellcheck="false" aria-label="Search open headings"></label>
-      <button class="btn brass" data-act="new-entry" aria-label="New entry">${ico('plus',17)}<span class="bt">New entry</span><span class="bt-s">New</span></button>
     </div>
     <div id="sections"></div>
     <div class="foot-actions"><button class="btn" data-act="new-heading">${ico('plus',16)}New heading</button></div>
@@ -1338,7 +1337,7 @@ function renderSections(){
   if(!nc){
     html=`<div class="empty"><h3>No headings yet</h3><p>Create a heading such as Personal or Banking to start filing entries.</p><button class="btn brass" data-act="new-heading">${ico('plus',16)}New heading</button></div>`;
   } else {
-    if(!ne&&!q) html+=`<div class="welcome"><span class="mk">${MARK}</span><div><h3>Your vault is ready</h3><p>Add your first entry with New entry. Adding never needs your PIN. Opening a heading to see or change what’s inside does.</p><button class="linkbtn" data-act="import">Moving from Apple or Google? Import your passwords</button></div></div>`;
+    if(!ne&&!q) html+=`<div class="welcome"><span class="mk">${MARK}</span><div><h3>Your vault is ready</h3><p>To add an entry, open a heading with your PIN, then tap “Add to…” at the bottom of it.</p><button class="linkbtn" data-act="import">Moving from Apple or Google? Import your passwords</button></div></div>`;
     let shown=0;
     const locked=v.categories.filter(c=>!isOpen(c.id)).length;
     for(const c of v.categories){
@@ -1500,7 +1499,7 @@ function openNewEntry(catId,prefill){
   const n=S.newEntry;
   openModal(`<div data-scope="n">
     <h2>New entry</h2>
-    <p class="sub">No PIN needed to add. To see or change it later, you’ll open its heading with your PIN.</p>
+    <p class="sub">Encrypted as soon as you save it. You can change the heading below.</p>
     <div class="label mt">Type</div>
     <div class="tpls">${Object.entries(TEMPLATES).map(([k,t])=>`<button type="button" class="tpl ${k===n.type?'on':''}" data-act="pick-tpl" data-t="${k}">${ico(t.icon,17)}<span>${t.name}</span></button>`).join('')}</div>
     <form id="f-new" autocomplete="off">
