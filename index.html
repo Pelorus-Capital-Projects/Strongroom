@@ -53,6 +53,11 @@ body{min-height:100vh;font-family:var(--sans);font-size:15px;line-height:1.5;col
   background:linear-gradient(180deg,var(--bg-top) 0,var(--lacquer) 420px);-webkit-font-smoothing:antialiased}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;-webkit-tap-highlight-color:transparent}
 input,select,textarea{font:inherit;color:inherit}
+/* iPhone Safari zooms in when a text box's writing is under 16px, and stays zoomed after typing.
+   On phones and touch screens every text box uses 16px, so tapping one never zooms the page. */
+@media (max-width:600px),(pointer:coarse){
+  input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]),select,textarea{font-size:16px!important}
+}
 :focus{outline:none}
 :focus-visible{outline:2px solid var(--brass);outline-offset:2px;border-radius:8px}
 .i{display:block;flex-shrink:0}
@@ -655,7 +660,7 @@ function fmtDate(ts){
 }
 function greeting(){const h=new Date().getHours();return h<5?'Good evening':h<12?'Good morning':h<18?'Good afternoon':'Good evening';}
 function isWeakPin(p){ if(/^(\d)\1+$/.test(p)) return true; return '01234567890'.includes(p)||'09876543210'.includes(p); }
-const APP_VERSION='2026.11.28d';
+const APP_VERSION='2026.11.28e';
 const PW_HINT='At least 14 characters. Anything you’ll remember: letters, numbers, spaces and symbols all count.';
 const COMMON=['password','passw0rd','p@ssw0rd','p@ssword','qwerty','qwertyuiop','asdfgh','asdfghjkl','zxcvbn','letmein','welcome','iloveyou','admin',
   'monkey','dragon','football','baseball','soccer','sunshine','princess','master','superman','batman','trustno1','starwars','whatever','shadow','login',
