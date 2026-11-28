@@ -655,7 +655,7 @@ function fmtDate(ts){
 }
 function greeting(){const h=new Date().getHours();return h<5?'Good evening':h<12?'Good morning':h<18?'Good afternoon':'Good evening';}
 function isWeakPin(p){ if(/^(\d)\1+$/.test(p)) return true; return '01234567890'.includes(p)||'09876543210'.includes(p); }
-const APP_VERSION='2026.11.28c';
+const APP_VERSION='2026.11.28d';
 const PW_HINT='At least 14 characters. Anything you’ll remember: letters, numbers, spaces and symbols all count.';
 const COMMON=['password','passw0rd','p@ssw0rd','p@ssword','qwerty','qwertyuiop','asdfgh','asdfghjkl','zxcvbn','letmein','welcome','iloveyou','admin',
   'monkey','dragon','football','baseball','soccer','sunshine','princess','master','superman','batman','trustno1','starwars','whatever','shadow','login',
@@ -1305,9 +1305,6 @@ function renderMain(){
     ${storageWarn()}
     <section class="hero"><h1>${esc(greeting()+((v.profile||{}).first?`, ${v.profile.first}`:''))}</h1></section>
     <div id="reminder"></div>
-    <div class="toolbar">
-      <label class="search">${ico('search',17)}<input class="input" id="q" type="search" placeholder="Search open headings" value="${esc(S.view.query)}" autocomplete="off" spellcheck="false" aria-label="Search open headings"></label>
-    </div>
     <div id="sections"></div>
     <div class="foot-actions"><button class="btn" data-act="new-heading">${ico('plus',16)}New heading</button></div>
     <footer class="foot">${ico('shield',14)}<span>Encrypted with AES-256 and stored only in this browser. Locks itself after <span id="autolock-txt">${v.autoLock}</span> min idle.</span></footer>
