@@ -2611,6 +2611,7 @@ async function readImportFile(f){
     if(tt.startsWith('{')){
       let obj=null; try{ obj=JSON.parse(tt); }catch(e){ throw failure('json'); }
       if(obj&&obj.vault) throw failure('backup');
+      if(obj&&obj.app==='Strongroom'&&obj.kind==='import'&&obj.locked&&typeof obj.locked==='object'){ if(S.vault) askImportPassphrase(obj); return; }
       if(!obj||obj.app!=='Strongroom'||obj.kind!=='import'||!Array.isArray(obj.entries)) throw failure('json');
       res=parseOwnImport(obj);
     } else res=parseImport(text);
@@ -2627,6 +2628,34 @@ async function readImportFile(f){
       json:'That file isn’t a password export or a Strongroom import file.',
       backup:'That’s a Strongroom backup. Use Restore in Settings instead.'})[e&&e.code]||'That file couldn’t be read. Choose the CSV (or .zip) exported from Apple or Google.');
   }
+}
+/* A locked import file: its entries are encrypted with a one-off passphrase (like a recovery key),
+   so the file is safe to keep in cloud storage until it's imported. */
+function askImportPassphrase(obj){
+  S.impLocked=obj;
+  openModal(`<div class="pin-ico">${ico('lock',22)}</div><h2>Locked import file</h2>
+    <p class="sub">This import file is locked. Enter the passphrase that came with it.</p>
+    <form id="f-implock" autocomplete="off">
+      <label class="field mt"><span class="label">Passphrase</span><input class="input mono" id="il-pass" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" autofocus></label>
+      <div class="err" id="il-err"></div>
+      <div class="modal-actions"><button type="button" class="btn ghost" data-act="close">Cancel</button><button type="submit" class="btn brass">Unlock file</button></div>
+    </form>`,{cls:'small',onClose:()=>{ S.impLocked=null; }});
+}
+async function doImportUnlock(btn){
+  const obj=S.impLocked, err=$('#il-err'), code=normRK($('#il-pass').value); if(!obj) return;
+  err.textContent='';
+  if(code.length<8){ err.textContent='Enter the whole passphrase.'; return; }
+  busy(btn,'Unlocking');
+  let res;
+  try{
+    const L=obj.locked, key=await deriveKey(code,fromB64(L.salt),clampIter(L.iter));
+    const inner=JSON.parse(await decStr(key,L));
+    res=parseOwnImport({entries:inner&&Array.isArray(inner.entries)?inner.entries:[]});
+  }catch(e){ unbusy(btn); const e2=$('#il-err'); if(e2) e2.textContent=e&&e.code==='empty'?'That file has no entries in it.':'That passphrase doesn’t open this file.'; return; }
+  if(!S.vault||S.impLocked!==obj) return;
+  const seen=new Set(S.vault.entries.flatMap(entrySigs));
+  res.items.forEach(it=>{ const sg=itemSig(it); it.dup=seen.has(sg); seen.add(sg); });
+  S.impLocked=null; S.imp=res; showImportPreview();
 }
 function importCount(){ const imp=S.imp, skip=$('#imp-skip'); return imp?imp.items.filter(i=>!(skip&&skip.checked&&i.dup)).length:0; }
 function updateImportButton(){
@@ -3148,6 +3177,7 @@ document.addEventListener('submit',async ev=>{
     case 'f-rk-auth': once('rkauth',()=>doRkAuth(btn)); return;
     case 'f-recover': once('recover',()=>doRecover(btn)); return;
     case 'f-uname': once('uname',()=>doSetUsername(btn)); return;
+    case 'f-implock': once('implock',()=>doImportUnlock(btn)); return;
   }
 });
 
