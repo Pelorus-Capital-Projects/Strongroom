@@ -386,6 +386,7 @@ body.undo-open:not(.modal-open) .clipbar{bottom:calc(142px + env(safe-area-inset
 .check{display:flex;gap:10px;align-items:center;font-size:14.5px;cursor:pointer}
 .check input{width:20px;height:20px;accent-color:var(--brass);flex-shrink:0}
 .imp-list{display:flex;flex-wrap:wrap;gap:7px;margin-top:16px}
+.imp-list span b{font-weight:600;margin-right:5px}
 .imp-list span{font-size:13px;padding:3px 11px;border-radius:999px;background:rgba(var(--fg-rgb),.06);border:1px solid var(--line);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .modal .warn{margin-top:16px}
 .welcome .linkbtn{margin-top:8px;color:var(--brass-hi)}
@@ -2519,7 +2520,20 @@ function entrySigs(e){
   const users=e.fields.filter(f=>!f.secret&&/user|email|login/i.test(f.label)).map(f=>f.value);
   return (users.length?users:['']).map(u=>sigOf(e.title,url,u,pw));
 }
-const itemSig=it=>it.kind==='note'?'note\u0001'+importTitle(it).toLowerCase()+'\u0001'+it.notes.trim():sigOf(importTitle(it),it.url,it.username,it.password);
+/* A Strongroom import file is a plain list of entries, each naming the heading it belongs under.
+   It's read on this device and everything goes straight into the encrypted vault. */
+function parseOwnImport(obj){
+  const str=(x,n)=>String(x==null?'':x).slice(0,n);
+  const items=obj.entries.slice(0,5000).filter(e=>e&&typeof e==='object'&&str(e.title,80).trim()).map(e=>({kind:'own',
+    heading:str(e.heading,40).trim()||'Imported', type:TEMPLATES[e.type]?e.type:'custom',
+    title:str(e.title,80).trim(), notes:str(e.notes,5000).trim(), notesSecret:!!e.notesSecret,
+    fields:(Array.isArray(e.fields)?e.fields:[]).slice(0,40).map(f=>({label:str(f&&f.label,50).trim(),value:str(f&&f.value,2000),secret:!!(f&&f.secret)})).filter(f=>f.label&&f.value!=='')}));
+  if(!items.length) throw failure('empty');
+  return {source:{name:'Strongroom import',heading:'Imported',own:true},items};
+}
+const ownEntry=(it,catId,now)=>({id:uid(),type:it.type,categoryId:catId,title:it.title,notes:it.notes,notesSecret:it.notesSecret,
+  fields:it.fields.map(f=>({id:uid(),label:f.label,value:f.value,secret:f.secret})),createdAt:now,updatedAt:now});
+const itemSig=it=>it.kind==='own'?entrySigs(ownEntry(it,'',0))[0]:it.kind==='note'?'note\u0001'+importTitle(it).toLowerCase()+'\u0001'+it.notes.trim():sigOf(importTitle(it),it.url,it.username,it.password);
 function parseImport(text){
   const first=(text.split(/\r?\n/,1)[0]||'');
   const delim=first.includes(',')?',':first.includes(';')?';':first.includes('\t')?'\t':',';
@@ -2576,12 +2590,12 @@ function openImport(){
         <span><b>Computer:</b> Chrome › Passwords and autofill › Google Password Manager › Settings › Export passwords.</span>
         <span><b>Phone:</b> In Chrome, open Password Manager › Settings › Export passwords.</span></div>
     </div>
-    <p class="hint imp-hint">Apple’s .zip export can be chosen as it is. CSV exports from Bitwarden, 1Password, LastPass, Firefox and Edge work too.</p>
+    <p class="hint imp-hint">Apple’s .zip export can be chosen as it is. CSV exports from Bitwarden, 1Password, LastPass, Firefox and Edge work too, and so does a Strongroom import file, which files each entry under its own heading.</p>
     <div class="err" id="imp-err"></div>
     <div class="modal-actions"><button type="button" class="btn ghost" data-act="close">Cancel</button><button type="button" class="btn brass" data-act="import-pick">${ico('upload',15)}Choose file</button></div>`,{wide:true});
 }
 function pickImportFile(){
-  const inp=document.createElement('input'); inp.type='file'; inp.accept='.csv,.zip,.txt,text/csv,application/zip';
+  const inp=document.createElement('input'); inp.type='file'; inp.accept='.csv,.zip,.txt,.json,text/csv,application/zip,application/json';
   inp.addEventListener('change',()=>{ const f=inp.files&&inp.files[0]; if(f) readImportFile(f); });
   inp.click();
 }
@@ -2592,7 +2606,14 @@ async function readImportFile(f){
   try{
     const buf=await f.arrayBuffer(), u8=new Uint8Array(buf);
     const text=(u8[0]===0x50&&u8[1]===0x4b&&u8[2]===3&&u8[3]===4)?await unzipCSV(buf):td.decode(buf);
-    const res=parseImport(text);
+    const tt=text.replace(/^\uFEFF/,'').trim();
+    let res;
+    if(tt.startsWith('{')){
+      let obj=null; try{ obj=JSON.parse(tt); }catch(e){ throw failure('json'); }
+      if(obj&&obj.vault) throw failure('backup');
+      if(!obj||obj.app!=='Strongroom'||obj.kind!=='import'||!Array.isArray(obj.entries)) throw failure('json');
+      res=parseOwnImport(obj);
+    } else res=parseImport(text);
     if(!res.items.length) throw failure('empty');
     if(!S.vault) return;
     const seen=new Set(S.vault.entries.flatMap(entrySigs));
@@ -2602,7 +2623,9 @@ async function readImportFile(f){
     fail(({zip:'That .zip file couldn’t be opened.',nocsv:'That .zip doesn’t contain a passwords file.',
       zipmethod:'This browser can’t unpack that .zip. Unzip it first, then choose Passwords.csv.',
       columns:'That file doesn’t look like a password export. It has no username or password column.',
-      empty:'No passwords were found in that file.'})[e&&e.code]||'That file couldn’t be read. Choose the CSV (or .zip) exported from Apple or Google.');
+      empty:'No passwords were found in that file.',
+      json:'That file isn’t a password export or a Strongroom import file.',
+      backup:'That’s a Strongroom backup. Use Restore in Settings instead.'})[e&&e.code]||'That file couldn’t be read. Choose the CSV (or .zip) exported from Apple or Google.');
   }
 }
 function importCount(){ const imp=S.imp, skip=$('#imp-skip'); return imp?imp.items.filter(i=>!(skip&&skip.checked&&i.dup)).length:0; }
@@ -2615,13 +2638,15 @@ function showImportPreview(){
   openModal(`<h2>Ready to import</h2>
     <p class="sub">Found <b>${n}</b> ${plural(n,'item','items')} in this ${esc(imp.source.name)} file.${d?` ${d} ${plural(d,'is','are')} already in Strongroom.`:''}</p>
     <form id="f-import" autocomplete="off">
-      <label class="field mt"><span class="label">File them under</span><select class="input" id="imp-cat">
+      ${imp.source.own?`<div class="imp-list">${[...imp.items.reduce((m,i)=>m.set(i.heading,(m.get(i.heading)||0)+1),new Map())].map(([h,c])=>`<span><b>${esc(h)}</b>${c}</span>`).join('')}</div>
+      <p class="hint">Each entry goes under its own heading. Any heading you don’t have yet is created.</p>`
+      :`<label class="field mt"><span class="label">File them under</span><select class="input" id="imp-cat">
         <option value="__new">New heading: ${esc(imp.source.heading)}</option>
         ${S.vault.categories.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
-      </select></label>
+      </select></label>`}
       ${d?`<label class="check mt"><input type="checkbox" id="imp-skip" checked><span>Skip the ${d} already in Strongroom</span></label>`:''}
       <div class="imp-list">${imp.items.slice(0,6).map(i=>`<span>${esc(importTitle(i))}</span>`).join('')}${n>6?`<span>and ${n-6} more</span>`:''}</div>
-      <div class="warn">${ico('alert',16)}<span>After importing, delete the exported file and empty your Bin or Recently Deleted. It holds every password in plain text.</span></div>
+      <div class="warn">${ico('alert',16)}<span>After importing, delete the ${imp.source.own?'import':'exported'} file and empty your Bin or Recently Deleted. It holds every password in plain text.</span></div>
       <div class="err" id="imp-err"></div>
       <div class="modal-actions"><button type="button" class="btn ghost" data-act="close">Cancel</button><button type="submit" class="btn brass" id="imp-go"></button></div>
     </form>`,{wide:true,onClose:()=>{ S.imp=null; }});
@@ -2641,31 +2666,43 @@ async function doImport(btn){
   const skip=$('#imp-skip'), items=imp.items.filter(i=>!(skip&&skip.checked&&i.dup));
   if(!items.length) return;
   busy(btn,'Importing');
-  let catId=$('#imp-cat').value, created=null;
-  if(catId==='__new'||!cat(catId)){
-    let name=imp.source.heading, k=2;
-    while(v.categories.some(c=>c.name.toLowerCase()===name.toLowerCase())) name=`${imp.source.heading} ${k++}`;
-    created={id:uid(),name,color:nextColor()}; v.categories.push(created); catId=created.id;
+  const now=Date.now(), created=[], own=!!imp.source.own;
+  let entries, heading;
+  if(own){
+    /* Each entry goes under the heading it names; missing headings are created. */
+    const byName=new Map(v.categories.map(c=>[c.name.toLowerCase(),c]));
+    entries=items.map(it=>{
+      let c=byName.get(it.heading.toLowerCase());
+      if(!c){ c={id:uid(),name:it.heading,color:nextColor()}; v.categories.push(c); created.push(c); byName.set(it.heading.toLowerCase(),c); }
+      return ownEntry(it,c.id,now);
+    });
+  } else {
+    let catId=$('#imp-cat').value;
+    if(catId==='__new'||!cat(catId)){
+      let name=imp.source.heading, k=2;
+      while(v.categories.some(c=>c.name.toLowerCase()===name.toLowerCase())) name=`${imp.source.heading} ${k++}`;
+      const c={id:uid(),name,color:nextColor()}; v.categories.push(c); created.push(c); catId=c.id;
+    }
+    entries=items.map(it=>itemToEntry(it,catId,now)); heading=cat(catId).name;
   }
-  const now=Date.now(), entries=items.map(it=>itemToEntry(it,catId,now));
   const prevChanges=v.changes||0;
   v.entries.push(...entries); v.changes=prevChanges+entries.length;
   if(!await save(false)){
-    if(S.vault){ const ids=new Set(entries.map(e=>e.id)); v.entries=v.entries.filter(e=>!ids.has(e.id)); if(created) v.categories=v.categories.filter(c=>c!==created); v.changes=prevChanges; unbusy(btn); }
+    if(S.vault){ const ids=new Set(entries.map(e=>e.id)); v.entries=v.entries.filter(e=>!ids.has(e.id)); v.categories=v.categories.filter(c=>!created.includes(c)); v.changes=prevChanges; unbusy(btn); }
     return;
   }
-  const skipped=imp.items.length-items.length, heading=cat(catId).name, ids=entries.map(e=>e.id);
+  const skipped=imp.items.length-items.length, ids=entries.map(e=>e.id);
   S.imp=null; S.view.query=''; const q=$('#q'); if(q) q.value='';
   renderSections();
   openModal(`<div class="pin-ico">${ico('check',22)}</div>
     <h2>${entries.length} ${plural(entries.length,'item','items')} imported</h2>
-    <p class="sub">They’re now encrypted in Strongroom under “${esc(heading)}”.${skipped?` ${skipped} already in Strongroom ${plural(skipped,'was','were')} skipped.`:''}</p>
-    <div class="warn">${ico('alert',16)}<span>Now delete the exported file, and empty your Bin or Recently Deleted. It holds every password in plain text.</span></div>
+    <p class="sub">They’re now encrypted in Strongroom ${own?'under their headings':`under “${esc(heading)}”`}.${skipped?` ${skipped} already in Strongroom ${plural(skipped,'was','were')} skipped.`:''}</p>
+    <div class="warn">${ico('alert',16)}<span>Now delete the ${own?'import':'exported'} file, and empty your Bin or Recently Deleted. It holds every password in plain text.</span></div>
     <div class="modal-actions"><button class="btn brass" data-act="close">Done</button></div>`,{cls:'small'});
-  showUndo(`${entries.length} imported into ${heading}`,async()=>{
+  showUndo(own?`${entries.length} imported`:`${entries.length} imported into ${heading}`,async()=>{
     const vv=S.vault; if(!vv) return;
     const set=new Set(ids); vv.entries=vv.entries.filter(e=>!set.has(e.id));
-    if(created&&!vv.entries.some(e=>e.categoryId===created.id)) vv.categories=vv.categories.filter(c=>c.id!==created.id);
+    created.forEach(cr=>{ if(!vv.entries.some(e=>e.categoryId===cr.id)) vv.categories=vv.categories.filter(c=>c.id!==cr.id); });
     if(!await save()) return;
     renderSections(); toast('Import undone','refresh');
   },'upload');
